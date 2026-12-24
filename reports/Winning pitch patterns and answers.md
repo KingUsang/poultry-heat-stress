@@ -53,7 +53,7 @@ A good quote explains **why** the loss happens. The number shows **how big** it 
 | Use it to show | Published quote | Source |
 |---|---|---|
 | Why it must work alone | "You see them fine just now. You go away and come back to meet them dead." | Sokoto farmer, [ICIR 2024](https://www.icirnigeria.org/how-heat-stress-is-affecting-poultry-farming-in-sokoto/) |
-| Why price matters | "We are not big enough to install artificial cooling." | Small farmer, same article |
+| Why price matters | "We are not big enough to install artificial cooling mechanisms." | Small farmer, same article |
 | Why solar | "The recent incessant power outage has worsened the situation." | Kano, [2022](https://businessday.ng/?p=650580) |
 | Why eggs matter too | "When the temperature is too high, it affects the birds and reduces their egg production." | Farm manager, [Leadership 2026](https://leadership.ng/egg-scarcity-imminent-as-chick-shortage-heat-push-prices-up/) |
 
