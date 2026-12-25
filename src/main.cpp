@@ -4,7 +4,7 @@
 //  LEDs: green GPIO25 (normal/fan idle), yellow GPIO33 (pre-alert), red GPIO32 (severe/emergency/fault)
 //
 // Serial commands (115200 baud, newline terminated):
-//   TYPE broiler|layer|breeder     PLACE YYYY-MM-DD     DATE YYYY-MM-DD     STATUS     HELP
+//   TYPE broiler|layer|breeder   PLACE YYYY-MM-DD   DATE YYYY-MM-DD   WEIGHT <kg>|AUTO   STATUS   HELP
 #include <Arduino.h>
 #include <DHT.h>
 #include <esp_task_wdt.h>
@@ -32,6 +32,7 @@ static const uint8_t PIN_LED_OK = 25, PIN_LED_PRE = 33, PIN_LED_ALARM = 32;
 static const uint32_t SAMPLE_MS = 2000;       // DHT22 needs >= 2 s between reads
 static const uint32_t STATUS_REPEAT_MS = 20000;
 static const uint32_t WDT_TIMEOUT_S = 10;
+static const long UTC_OFFSET_S = 3600;         // Nigeria: West Africa Time, UTC+1, no DST
 
 // Defaults (overridable at run time via serial commands)
 static const char* DEFAULT_DATE = "2026-12-20";   // used when there is no RTC/NTP
@@ -49,10 +50,11 @@ static bool ntpOk = false;
 static uint32_t lastSample = 0, lastEmergencyNote = 0;
 static hs::Decision last{};
 static float lastT = NAN, lastRH = NAN;
+static float weighedKg = NAN;          // farmer-entered average weight; NAN = Ross 308 curve
 
 static int32_t today() {
 #if USE_NTP
-  if (ntpOk) { time_t n = time(nullptr); return (int32_t)(n / 86400); }
+  if (ntpOk) { time_t n = time(nullptr) + UTC_OFFSET_S; return (int32_t)(n / 86400); }
 #endif
   return clockBaseDay + (int32_t)((millis() - clockSetMs) / 86400000UL);
 }
@@ -84,14 +86,20 @@ static void printThresholds(const hs::Thresholds& t) {
   Serial.printf("fanOn>=%.1f pre>=%.1f severe>=%.1f emergency>=%.1f", t.fanOn, t.pre, t.severe, t.emerg);
 }
 
+static hs::Thresholds currentThresholds() { return hs::thresholdsFor(birdType, ageDays(), weighedKg); }
+
 static void printStatus(const char* tag) {
-  const hs::Thresholds th = hs::thresholdsFor(birdType, ageDays());
+  const hs::Thresholds th = currentThresholds();
   if (isnan(last.thi)) {
     Serial.printf("[%s] sensor=INVALID ", tag);
   } else {
     Serial.printf("[%s] T=%.1fC RH=%.1f%% Twb=%.1fC THI=%.2f ", tag, lastT, lastRH, last.wetBulb, last.thi);
   }
-  Serial.printf("| %s age=%dd | ", hs::birdName(birdType), ageDays());
+  Serial.printf("| %s age=%dd", hs::birdName(birdType), ageDays());
+  if (birdType == hs::Bird::Broiler)
+    Serial.printf(" wt=%.2fkg%s", isnan(weighedKg) ? hs::rossWeightKg(ageDays()) : weighedKg,
+                  isnan(weighedKg) ? "(est)" : "");
+  Serial.printf(" | THI%s | ", th.wDry == hs::W_DRY_LAYER ? "(hen)" : "");
   printThresholds(th);
   Serial.printf(" | level=%s fan=%s%s\n", hs::levelName(last.level), last.fan ? "ON" : "OFF",
                 last.failsafe ? " (FAILSAFE)" : "");
@@ -157,10 +165,17 @@ static void handleCommand(String line) {
     clockBaseDay = d; clockSetMs = millis();
     Serial.printf("OK date=%s age=%dd%s\n", arg.c_str(), ageDays(),
                   d < placeDay ? " (WARN: date before placement, age clamped to 0)" : "");
+  } else if (cmd == "WEIGHT") {
+    arg.toUpperCase();
+    if (arg == "AUTO") { weighedKg = NAN; Serial.println("OK weight=auto (Ross 308 curve)"); return; }
+    float kg = arg.toFloat();
+    if (!(kg >= 0.03f && kg <= 6.0f)) { Serial.println("ERR WEIGHT needs kg (0.03-6) or AUTO"); return; }
+    weighedKg = kg;
+    Serial.printf("OK weight=%.2fkg\n", kg);
   } else if (cmd == "STATUS") {
     printStatus("STATUS");
   } else if (cmd == "HELP") {
-    Serial.println("Commands: TYPE broiler|layer|breeder | PLACE YYYY-MM-DD | DATE YYYY-MM-DD | STATUS");
+    Serial.println("Commands: TYPE broiler|layer|breeder | PLACE YYYY-MM-DD | DATE YYYY-MM-DD | WEIGHT <kg>|AUTO | STATUS");
   } else {
     Serial.println("ERR unknown command (try HELP)");
   }
@@ -192,7 +207,7 @@ void setup() {
   uint32_t t0 = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - t0 < 8000) delay(200);
   if (WiFi.status() == WL_CONNECTED) {
-    configTime(0, 0, "pool.ntp.org");
+    configTime(0, 0, "pool.ntp.org");   // UTC; UTC_OFFSET_S applied in today()
     for (int i = 0; i < 20 && time(nullptr) < 1700000000; i++) delay(250);
     ntpOk = time(nullptr) >= 1700000000;
   }
@@ -225,7 +240,7 @@ void loop() {
     lastSample = now;
     lastT = dht.readTemperature();
     lastRH = dht.readHumidity();
-    const hs::Thresholds th = hs::thresholdsFor(birdType, ageDays());
+    const hs::Thresholds th = currentThresholds();
     last = ctl.update(lastT, lastRH, th, now);
     setFanPin(last.fan);
     setIndicators(last);

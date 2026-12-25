@@ -1,10 +1,11 @@
 # Wokwi automation scenario for the poultry heat-stress controller.
-# Defaults in firmware: broiler, date 2026-12-20, placed 2026-11-20 => 30 days old
-#   thresholds (THI): fan ON >= 26.0 (OFF <= 25.0) | PRE >= 27 | SEVERE >= 29 | EMERGENCY >= 31
-# At 60 % RH: 22C=21.2  25C=24.2  26C=25.2  27C=26.1  28C=27.1  30C=29.1  32C=31.1
+# Defaults in firmware: broiler, date 2026-12-20, placed 2026-11-20 => 30 days old,
+#   Ross 308 curve weight 1.81 kg. Thresholds (broiler THI = 0.85*Tdb + 0.15*Twb):
+#   fan ON >= 21.9 (OFF <= 20.9) | PRE >= 25.9 | SEVERE >= 29.8 | EMERGENCY >= 33.7
+# At 60 % RH: 20C=19.3  22C=21.2  24C=23.2  27C=26.1  31C=30.1  35C=34.0
 # Relay IN = GPIO26 (esp:26): HIGH = fan running (NO contact wiring).
 # Run:  wokwi-cli --timeout 240000 --scenario test/heatstress.test.yaml .
-name: Poultry heat stress - fan hysteresis, alert levels, age thresholds, fail-safe
+name: Poultry heat stress - fan hysteresis, alert levels, age/weight thresholds, fail-safe
 version: 1
 steps:
   # ---- 1. boot is fail-safe: fan ON until the sensor has proven valid -------------
@@ -12,58 +13,59 @@ steps:
   - wait-serial: 'FAN ON (failsafe: waiting for first valid sensor reading)'
   - expect-pin: { part-id: esp, pin: 26, value: 1 }
 
-  # ---- 2. DHT22 at 22C/50% (diagram default): cool -> leaves fail-safe, fan OFF ---
+  # ---- 2. DHT22 at 20C/50% (diagram default, cool morning): leaves fail-safe, fan OFF
   - wait-serial: 'INFO SENSOR-OK'
   - wait-serial: 'FAN OFF (THI below fan-off threshold)'
   - expect-pin: { part-id: esp, pin: 26, value: 0 }
   - write-serial: "STATUS\n"
-  - wait-serial: 'age=30d'
+  - wait-serial: 'age=30d wt=1.81kg(est)'
 
-  # ---- 3. 27C/60%: THI 26.1 -> fan ON, still no alert -----------------------------
+  # ---- 3. 24C/60%: THI 23.2 -> fan ON, no alert -----------------------------------
   - delay: 6s                         # let the minimum fan-off dwell elapse
-  - set-control: { part-id: dht1, control: temperature, value: 27 }
+  - set-control: { part-id: dht1, control: temperature, value: 24 }
   - set-control: { part-id: dht1, control: humidity, value: 60 }
   - wait-serial: 'FAN ON (THI above fan-on threshold)'
   - expect-pin: { part-id: esp, pin: 26, value: 1 }
   - wait-serial: 'level=NORMAL fan=ON'
 
-  # ---- 4. 28C: PRE-ALERT -----------------------------------------------------------
-  - set-control: { part-id: dht1, control: temperature, value: 28 }
+  # ---- 4. 27C: PRE-ALERT (birds start panting) --------------------------------------
+  - set-control: { part-id: dht1, control: temperature, value: 27 }
   - wait-serial: 'ALERT PRE-ALERT'
   - expect-pin: { part-id: esp, pin: 26, value: 1 }
+  - expect-pin: { part-id: esp, pin: 33, value: 1 }
 
-  # ---- 5. 30C: SEVERE ---------------------------------------------------------------
-  - set-control: { part-id: dht1, control: temperature, value: 30 }
+  # ---- 5. 31C: SEVERE -----------------------------------------------------------------
+  - set-control: { part-id: dht1, control: temperature, value: 31 }
   - wait-serial: 'ALERT SEVERE'
   - expect-pin: { part-id: esp, pin: 26, value: 1 }
+  - expect-pin: { part-id: esp, pin: 32, value: 1 }
 
-  # ---- 6. 32C: EMERGENCY (buzzer GPIO27 on) --------------------------------------
-  - set-control: { part-id: dht1, control: temperature, value: 32 }
+  # ---- 6. 35C: EMERGENCY (buzzer GPIO27 on) ----------------------------------------
+  - set-control: { part-id: dht1, control: temperature, value: 35 }
   - wait-serial: 'ALERT EMERGENCY: THI'
   - expect-pin: { part-id: esp, pin: 26, value: 1 }
   - expect-pin: { part-id: esp, pin: 27, value: 1 }
   - expect-pin: { part-id: esp, pin: 32, value: 1 }
 
-  # ---- 7. cool to 26C (THI 25.2): alerts clear, fan HOLDS ON inside hysteresis band -
-  - set-control: { part-id: dht1, control: temperature, value: 26 }
+  # ---- 7. cool to 22C (THI 21.2): alerts clear, fan HOLDS ON inside hysteresis band --
+  - set-control: { part-id: dht1, control: temperature, value: 22 }
   - wait-serial: 'INFO NORMAL'
   - wait-serial: 'level=NORMAL fan=ON'
   - delay: 6s
-  - expect-pin: { part-id: esp, pin: 26, value: 1 }   # 25.2 is between 25.0 and 26.0
+  - expect-pin: { part-id: esp, pin: 26, value: 1 }   # 21.2 is between 20.9 and 21.9
   - expect-pin: { part-id: esp, pin: 27, value: 0 }   # buzzer silent
 
-  # ---- 8. cool to 25C (THI 24.2 <= 25.0): fan OFF -------------------------------
-  - set-control: { part-id: dht1, control: temperature, value: 25 }
+  # ---- 8. cool to 20C (THI 19.3 <= 20.9): fan OFF --------------------------------
+  - set-control: { part-id: dht1, control: temperature, value: 20 }
   - wait-serial: 'FAN OFF (THI below fan-off threshold)'
   - expect-pin: { part-id: esp, pin: 26, value: 0 }
 
-  # ---- 9. age-based thresholds: same 28C that alerted a 30-day flock is fine at 5 d -
+  # ---- 9. age-based thresholds: 27C alerts a 30-day flock but is fine for 5-day chicks
   - delay: 6s
   - write-serial: "PLACE 2026-12-15\n"
   - wait-serial: 'OK placement=2026-12-15 age=5d'
-  - set-control: { part-id: dht1, control: temperature, value: 28 }
+  - set-control: { part-id: dht1, control: temperature, value: 27 }
   - wait-serial: 'age=5d'
-  - wait-serial: 'fanOn>=32.5'
   - wait-serial: 'level=NORMAL fan=OFF'
   - expect-pin: { part-id: esp, pin: 26, value: 0 }
   - write-serial: "PLACE 2026-11-20\n"
@@ -71,14 +73,34 @@ steps:
   - wait-serial: 'ALERT PRE-ALERT'
   - expect-pin: { part-id: esp, pin: 26, value: 1 }
 
-  # ---- 10. command validation -----------------------------------------------------
+  # ---- 10. weighed flock: lighter 1.2 kg birds tolerate 27C better (PRE moves to 26.9)
+  - write-serial: "WEIGHT 1.2\n"
+  - wait-serial: 'OK weight=1.20kg'
+  - wait-serial: 'INFO NORMAL'
+  - wait-serial: 'wt=1.20kg'
+  - expect-pin: { part-id: esp, pin: 26, value: 1 }   # fan keeps running
+  - write-serial: "WEIGHT AUTO\n"
+  - wait-serial: 'OK weight=auto'
+  - wait-serial: 'ALERT PRE-ALERT'
+
+  # ---- 11. laying hens use their own index: 27C/60% -> hen THI 24.8 = SEVERE ---------
+  - write-serial: "TYPE layer\n"
+  - wait-serial: 'OK type=layer'
+  - wait-serial: 'ALERT SEVERE'
+  - wait-serial: 'THI(hen)'
+  - write-serial: "TYPE broiler\n"
+  - wait-serial: 'INFO LEVEL-DOWN: now PRE-ALERT'
+
+  # ---- 12. command validation -----------------------------------------------------
   - write-serial: "TYPE ostrich\n"
   - wait-serial: 'ERR TYPE must be'
   - write-serial: "PLACE 2027-01-01\n"
   - wait-serial: 'ERR placement date is in the future'
+  - write-serial: "WEIGHT heavy\n"
+  - wait-serial: 'ERR WEIGHT needs kg'
 
-  # ---- 11. fail-safe: implausible sensor value (75C > 60C limit) while cool ------
-  - set-control: { part-id: dht1, control: temperature, value: 22 }
+  # ---- 13. fail-safe: implausible sensor value (75C > 60C limit) while cool ------
+  - set-control: { part-id: dht1, control: temperature, value: 20 }
   - wait-serial: 'FAN OFF (THI below fan-off threshold)'
   - expect-pin: { part-id: esp, pin: 26, value: 0 }
   - delay: 6s
@@ -88,8 +110,8 @@ steps:
   - expect-pin: { part-id: esp, pin: 26, value: 1 }
   - expect-pin: { part-id: esp, pin: 27, value: 1 }   # buzzer sounds on sensor fault
 
-  # ---- 12. sensor recovers: fail-safe released, fan returns to THI control --------
-  - set-control: { part-id: dht1, control: temperature, value: 22 }
+  # ---- 14. sensor recovers: fail-safe released, fan returns to THI control --------
+  - set-control: { part-id: dht1, control: temperature, value: 20 }
   - wait-serial: 'INFO SENSOR-OK'
   - wait-serial: 'FAN OFF (THI below fan-off threshold)'
   - expect-pin: { part-id: esp, pin: 26, value: 0 }
